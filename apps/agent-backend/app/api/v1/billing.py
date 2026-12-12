@@ -4,10 +4,17 @@ Cost formula: Total Cost = Σ(tokens × TOKEN_COST_RATE) + Σ(tools × TOOL_COST
   - TOKEN_COST_RATE = $0.000015 / token  (~$15 / 1M tokens)
   - TOOL_COST_RATE  = $0.001    / tool call
 """
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
+from app.core.auth_store import auth_store
 from app.core.redis import token_meter, TOKEN_COST_RATE, TOOL_COST_RATE
+from app.core.security import (
+    AuthenticatedUser,
+    require_authenticated_user,
+    require_workspace_access,
+    verify_rbac_role,
+)
 
 router = APIRouter(prefix="/billing", tags=["billing"])
 
@@ -45,7 +52,10 @@ class UsageResponse(BaseModel):
 
 
 @router.get("/usage/{workspace_id}", response_model=UsageResponse)
-async def get_usage(workspace_id: str):
+async def get_usage(
+    workspace_id: str,
+    current_user: AuthenticatedUser = Depends(require_workspace_access("VIEWER")),
+):
     """Return accumulated token + cost usage for a workspace."""
     usage = token_meter.get_workspace_usage(workspace_id)
     exceeded = token_meter.check_budget_exceeded(workspace_id)
@@ -66,8 +76,17 @@ async def get_usage(workspace_id: str):
 
 
 @router.post("/simulate", response_model=UsageResponse)
-async def simulate_usage(req: SimulateRequest):
+async def simulate_usage(
+    req: SimulateRequest,
+    current_user: AuthenticatedUser = Depends(require_authenticated_user),
+):
     """Simulate N token-consumption events for a workspace (testing & load validation)."""
+    membership = auth_store.get_workspace_membership(current_user.id, req.workspace_id)
+    if not membership or not verify_rbac_role(str(membership.get("role", "VIEWER")), "ADMIN"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Insufficient workspace permissions to simulate usage",
+        )
     for _ in range(req.num_events):
         token_meter.record_workspace_usage(
             req.workspace_id,
@@ -93,13 +112,25 @@ async def simulate_usage(req: SimulateRequest):
 
 
 @router.post("/budget", status_code=status.HTTP_204_NO_CONTENT)
-async def set_budget_cap(req: BudgetCapRequest):
+async def set_budget_cap(
+    req: BudgetCapRequest,
+    current_user: AuthenticatedUser = Depends(require_authenticated_user),
+):
     """Set a spending budget cap (in USD) for a workspace."""
+    membership = auth_store.get_workspace_membership(current_user.id, req.workspace_id)
+    if not membership or not verify_rbac_role(str(membership.get("role", "VIEWER")), "OWNER"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only workspace OWNER can modify budget caps",
+        )
     token_meter.record_budget_cap(req.workspace_id, req.cap_usd)
 
 
 @router.delete("/usage/{workspace_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def reset_usage(workspace_id: str):
+async def reset_usage(
+    workspace_id: str,
+    current_user: AuthenticatedUser = Depends(require_workspace_access("OWNER")),
+):
     """Reset all usage counters for a workspace (billing period reset / testing)."""
     token_meter.reset_workspace_usage(workspace_id)
 

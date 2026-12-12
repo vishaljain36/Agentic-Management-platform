@@ -9,6 +9,7 @@ Specification:
 
 import pytest
 import httpx
+from app.core.security import create_access_token
 
 
 @pytest.mark.asyncio
@@ -22,7 +23,7 @@ async def test_be_ut_01_missing_auth_header_returns_401(async_client: httpx.Asyn
     }
     response = await async_client.post("/api/v1/agents", json=payload)
     assert response.status_code == 401
-    assert "Authorization" in response.json()["detail"]
+    assert "Authentication" in response.json()["detail"]
 
 
 @pytest.mark.asyncio
@@ -34,7 +35,6 @@ async def test_be_ut_01_invalid_auth_scheme_returns_401(async_client: httpx.Asyn
         headers={"Authorization": "Basic dXNlcjpwYXNz"},
     )
     assert response.status_code == 401
-    assert "Bearer" in response.json()["detail"]
 
 
 @pytest.mark.asyncio
@@ -44,8 +44,9 @@ async def test_be_ut_01_missing_model_provider_returns_422(async_client: httpx.A
     payload = {
         "name": "Test Agent",
     }
+    token = create_access_token({"sub": "usr_test_1", "email": "test@example.com", "role": "MEMBER"})
     headers = {
-        "Authorization": "Bearer jwt_mock_valid_session_token_999",
+        "Authorization": f"Bearer {token}",
     }
 
     response = await async_client.post("/api/v1/agents", json=payload, headers=headers)
@@ -74,8 +75,9 @@ async def test_be_ut_01_valid_payload_returns_201_created(async_client: httpx.As
         "temperature": 0.3,
         "tools": ["web_search", "python_interpreter"],
     }
+    token = create_access_token({"sub": "usr_test_1", "email": "test@example.com", "role": "MEMBER"})
     headers = {
-        "Authorization": "Bearer jwt_mock_valid_session_token_999",
+        "Authorization": f"Bearer {token}",
     }
 
     response = await async_client.post("/api/v1/agents", json=payload, headers=headers)

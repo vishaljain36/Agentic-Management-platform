@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 
 from orchestrator.tracing import telemetry_manager
+from app.core.security import AuthenticatedUser, require_role
 from app.core.redis import get_redis_client
 
 router = APIRouter()
@@ -49,7 +50,9 @@ class TelemetryDashboardResponse(BaseModel):
 
 
 @router.get("/metrics", response_model=TelemetryDashboardResponse)
-async def get_telemetry_metrics():
+async def get_telemetry_metrics(
+    current_user: AuthenticatedUser = Depends(require_role("ADMIN")),
+):
     """Return real-time cluster telemetry, Redis latency, active streams, and LLM expenditure."""
     # 1. Measure Redis latency & queue depth
     redis_status = "connected"
@@ -98,7 +101,9 @@ async def get_telemetry_metrics():
 
 
 @router.post("/metrics/reset")
-async def reset_telemetry_metrics():
+async def reset_telemetry_metrics(
+    current_user: AuthenticatedUser = Depends(require_role("ADMIN")),
+):
     """Reset telemetry metrics (used by test suites)."""
     telemetry_manager.reset_metrics()
     return {"status": "RESET", "message": "Telemetry metrics reset successfully"}

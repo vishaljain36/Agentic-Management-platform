@@ -1,7 +1,10 @@
 import uuid
 from typing import List, Optional
-from fastapi import APIRouter, File, Form, UploadFile, HTTPException, status
+from fastapi import APIRouter, Depends, File, Form, UploadFile, HTTPException, status
 from pydantic import BaseModel
+
+from app.core.auth_store import auth_store
+from app.core.security import AuthenticatedUser, get_current_user, verify_rbac_role
 
 from app.memory.document_parser import parse_document, chunk_text
 from app.memory.embeddings import embed_texts
@@ -39,12 +42,19 @@ class SearchResult(BaseModel):
 async def index_document(
     workspace_id: str = Form(...),
     file: UploadFile = File(...),
+    current_user: AuthenticatedUser = Depends(get_current_user),
 ):
     """
     Upload, parse, chunk, embed, and index a document into the workspace's
     Qdrant collection. Supports PDF, DOCX, and TXT/MD formats.
     Tenant isolation is enforced — each workspace gets its own collection.
     """
+    membership = auth_store.get_workspace_membership(current_user.id, workspace_id)
+    if not membership or not verify_rbac_role(str(membership.get("role", "VIEWER")), "MEMBER"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: insufficient workspace permissions to index documents",
+        )
     if not file.filename:
         raise HTTPException(status_code=400, detail="No filename provided")
 
@@ -92,11 +102,20 @@ async def index_document(
 
 
 @router.post("/search", response_model=List[SearchResult])
-async def search_documents(req: SearchRequest):
+async def search_documents(
+    req: SearchRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """
     Perform semantic similarity search in the authenticated workspace's vector store.
     Tenant isolation enforced — query cannot cross workspace collection boundaries.
     """
+    membership = auth_store.get_workspace_membership(current_user.id, req.workspace_id)
+    if not membership:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: not a member of this workspace",
+        )
     query_embeddings = embed_texts([req.query])
     if not query_embeddings:
         raise HTTPException(status_code=500, detail="Embedding generation failed")

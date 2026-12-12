@@ -1,26 +1,11 @@
 from typing import Optional
-from fastapi import APIRouter, Request, Query
-from pydantic import BaseModel
-from app.api.v1 import agents, workflow, rag, billing, telemetry
+from fastapi import APIRouter, Depends, Request, Query
+from app.api.v1 import agents, auth, workflow, rag, billing, telemetry
+from app.core.security import AuthenticatedUser, get_current_user
 
 api_router = APIRouter()
 
-class LoginRequest(BaseModel):
-    email: str
-    password: Optional[str] = None
-
-@api_router.post("/auth/login", tags=["Auth"])
-async def auth_login(req: LoginRequest):
-    return {
-        "access_token": "jwt_mock_valid_999",
-        "token_type": "bearer",
-        "user": {
-            "id": "usr_admin_001",
-            "email": req.email,
-            "role": "ADMIN",
-            "name": "System Administrator",
-        },
-    }
+api_router.include_router(auth.router, prefix="/auth", tags=["Auth"])
 
 # Direct alias for SSE streaming endpoint: /api/v1/stream/{run_id}
 @api_router.get("/stream/{run_id}", tags=["Workflow"])
@@ -30,6 +15,7 @@ async def direct_stream(
     prompt: Optional[str] = None,
     require_hitl: bool = False,
     workspace_id: Optional[str] = Query(None),
+    current_user: AuthenticatedUser = Depends(get_current_user),
 ):
     return await workflow.stream_workflow_run(
         request=request,
@@ -37,6 +23,7 @@ async def direct_stream(
         prompt=prompt,
         require_hitl=require_hitl,
         workspace_id=workspace_id,
+        current_user=current_user,
     )
 
 api_router.include_router(agents.router, prefix="/agents", tags=["Agents"])

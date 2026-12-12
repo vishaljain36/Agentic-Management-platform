@@ -2,13 +2,15 @@ import json
 import asyncio
 from datetime import datetime, timezone
 from typing import Optional, Dict, Any
-from fastapi import APIRouter, Request, Query, HTTPException, status, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, Request, Query, HTTPException, status, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
 from langchain_core.messages import HumanMessage, AIMessage
 
 from app.agents.graphs.multi_agent_flow import MultiAgentWorkflow
+from app.core.auth_store import auth_store
 from app.core.redis import token_meter
+from app.core.security import AuthenticatedUser, get_current_user, verify_rbac_role
 from orchestrator.tracing import telemetry_manager
 from slowapi import Limiter
 from slowapi.util import get_remote_address
@@ -39,15 +41,26 @@ class WorkflowResumeRequest(BaseModel):
 
 
 @router.post("/run")
-async def start_workflow_run(req: WorkflowRunRequest):
+async def start_workflow_run(
+    req: WorkflowRunRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Initiate a workflow execution run."""
     if req.workspace_id:
+        membership = auth_store.get_workspace_membership(current_user.id, req.workspace_id)
+        if not membership or not verify_rbac_role(str(membership.get("role", "VIEWER")), "MEMBER"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: insufficient workspace permissions to run workflow",
+            )
         from billing.metering import enforce_spending_cap
         enforce_spending_cap(req.workspace_id)
 
     run_id = req.run_id or f"run_{int(datetime.now(timezone.utc).timestamp()*1000)}"
     active_runs[run_id] = {
         "run_id": run_id,
+        "owner_id": current_user.id,
+        "workspace_id": req.workspace_id,
         "prompt": req.prompt,
         "requires_approval": req.requires_approval,
         "workflow": MultiAgentWorkflow(),
@@ -58,12 +71,25 @@ async def start_workflow_run(req: WorkflowRunRequest):
 
 
 @router.post("/resume/{run_id}")
-async def resume_workflow_run(run_id: str, req: WorkflowResumeRequest):
+async def resume_workflow_run(
+    run_id: str,
+    req: WorkflowResumeRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """Resume a paused HITL workflow run after user review."""
     run_info = active_runs.get(run_id)
     if not run_info:
         raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
-        
+
+    ws_id = run_info.get("workspace_id")
+    if run_info.get("owner_id") != current_user.id and not (
+        ws_id and auth_store.get_workspace_membership(current_user.id, ws_id)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: cannot resume another tenant's workflow",
+        )
+
     run_info["resume_action"] = req.action
     run_info["user_payload"] = req.user_payload or {}
     run_info["status"] = "RESUMED"
@@ -78,15 +104,31 @@ async def stream_workflow_run(
     prompt: Optional[str] = None,
     require_hitl: bool = True,
     workspace_id: Optional[str] = Query(None),
+    current_user: AuthenticatedUser = Depends(get_current_user),
 ):
     """
     SSE streaming endpoint that delivers real-time token outputs,
     node execution states, HITL interruption events, and completion telemetry.
     """
     if workspace_id:
+        membership = auth_store.get_workspace_membership(current_user.id, workspace_id)
+        if not membership:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: not a member of this workspace",
+            )
         from billing.metering import enforce_spending_cap
         enforce_spending_cap(workspace_id)
     run_info = active_runs.get(run_id)
+    if run_info:
+        ws_id = run_info.get("workspace_id")
+        if run_info.get("owner_id") != current_user.id and not (
+            ws_id and auth_store.get_workspace_membership(current_user.id, ws_id)
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: cannot stream another tenant's workflow",
+            )
     if not run_info:
         active_runs[run_id] = {
             "run_id": run_id,

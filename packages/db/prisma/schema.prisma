@@ -9,7 +9,9 @@ generator client {
 
 enum Role {
   SUPER_ADMIN
+  OWNER
   WORKSPACE_ADMIN
+  ADMIN
   MEMBER
   VIEWER
 }
@@ -27,12 +29,29 @@ model User {
   id            String          @id @default(uuid())
   email         String          @unique
   name          String?
+  passwordHash  String?
   avatarUrl     String?
   role          Role            @default(MEMBER)
   createdAt     DateTime        @default(now())
   updatedAt     DateTime        @updatedAt
   memberships   WorkspaceMember[]
   apiKeys       ApiKey[]
+  refreshTokens RefreshToken[]
+}
+
+model RefreshToken {
+  id                  String    @id @default(uuid())
+  userId              String
+  tokenHash           String    @unique
+  familyId            String
+  expiresAt           DateTime
+  revokedAt           DateTime?
+  replacedByTokenHash String?
+  createdAt           DateTime  @default(now())
+  user                User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([familyId])
 }
 
 model Workspace {

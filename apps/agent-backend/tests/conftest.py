@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 import httpx
 
-# Ensure apps/api root is on sys.path
+# Ensure apps/agent-backend root is on sys.path
 api_root = str(Path(__file__).parent.parent.resolve())
 if api_root not in sys.path:
     sys.path.insert(0, api_root)

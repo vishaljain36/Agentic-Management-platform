@@ -32,6 +32,11 @@ class Settings(BaseSettings):
     # Security
     JWT_SECRET: str = "super-secret-jwt-token-key-change-in-production-32-chars-min"
     ALGORITHM: str = "HS256"
+    JWT_ISSUER: str = "agentic-void"
+    JWT_AUDIENCE: str = "agentic-void-api"
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
+    REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+    ENABLE_DEV_AUTH_BYPASS: bool = False
 
     @property
     def cors_origins(self) -> list[str]:

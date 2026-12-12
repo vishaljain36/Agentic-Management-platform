@@ -13,6 +13,7 @@ import json
 import pytest
 import httpx
 from sse_starlette.sse import ServerSentEvent
+from app.core.security import create_access_token
 
 
 @pytest.mark.asyncio
@@ -24,7 +25,12 @@ async def test_be_ut_03_sse_stream_latency_and_tokens(async_client: httpx.AsyncC
     first_token_time = None
     tokens_received = []
 
-    async with async_client.stream("GET", url, headers={"Accept": "text/event-stream"}) as response:
+    token = create_access_token({"sub": "usr_sse_1", "email": "sse@example.com", "role": "MEMBER"})
+    async with async_client.stream(
+        "GET",
+        url,
+        headers={"Accept": "text/event-stream", "Authorization": f"Bearer {token}"},
+    ) as response:
         start_time = time.perf_counter()
         assert response.status_code == 200
         assert "text/event-stream" in response.headers.get("content-type", "")

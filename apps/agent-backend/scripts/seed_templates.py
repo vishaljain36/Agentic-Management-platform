@@ -8,8 +8,8 @@ Seeds 5 production-ready multi-agent workflows into the Agentic Management Platf
 5. Multi-Agent Debate & Consensus Team
 
 Usage:
-    python apps/api/scripts/seed_templates.py --dry-run
-    python apps/api/scripts/seed_templates.py
+    python apps/agent-backend/scripts/seed_templates.py --dry-run
+    python apps/agent-backend/scripts/seed_templates.py
 """
 
 import sys

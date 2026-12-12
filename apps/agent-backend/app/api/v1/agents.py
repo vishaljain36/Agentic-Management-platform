@@ -2,6 +2,9 @@ from typing import List, Optional
 from fastapi import APIRouter, HTTPException, status, Header, Depends
 from pydantic import BaseModel, Field
 
+from app.core.auth_store import auth_store
+from app.core.security import AuthenticatedUser, get_current_user, verify_rbac_role
+
 router = APIRouter()
 
 def require_jwt_auth(authorization: Optional[str] = Header(None)) -> str:
@@ -60,6 +63,7 @@ class AgentCreate(BaseModel):
     model_name: str = "gpt-4o"
     temperature: float = 0.7
     tools: List[str] = Field(default_factory=list)
+    workspace_id: Optional[str] = None
 
 
 class AgentResponse(AgentCreate):
@@ -68,9 +72,27 @@ class AgentResponse(AgentCreate):
 
 @router.get("", response_model=List[AgentResponse])
 @router.get("/", response_model=List[AgentResponse])
-async def list_agents():
-    """Retrieve all configured agents."""
-    return list(_mock_agents.values())
+async def list_agents(
+    workspace_id: Optional[str] = None,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Retrieve configured agents for the authenticated user/workspace."""
+    if workspace_id:
+        membership = auth_store.get_workspace_membership(current_user.id, workspace_id)
+        if not membership:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: not a member of this workspace",
+            )
+        return [
+            a for a in _mock_agents.values()
+            if a.get("workspace_id") == workspace_id
+        ]
+    return [
+        a for a in _mock_agents.values()
+        if a.get("owner_id") == current_user.id
+        or (a.get("workspace_id") and auth_store.get_workspace_membership(current_user.id, a["workspace_id"]))
+    ]
 
 
 @router.get("/templates", response_model=List[dict])
@@ -91,20 +113,43 @@ async def get_agent_template(template_id: str):
 
 
 @router.get("/{agent_id}", response_model=AgentResponse)
-async def get_agent(agent_id: str):
-    """Retrieve an agent by its ID."""
+async def get_agent(
+    agent_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Retrieve an agent by its ID (tenant-isolated)."""
     if agent_id not in _mock_agents:
         raise HTTPException(status_code=404, detail="Agent not found")
-    return _mock_agents[agent_id]
+    record = _mock_agents[agent_id]
+    ws_id = record.get("workspace_id")
+    if record.get("owner_id") != current_user.id and not (
+        ws_id and auth_store.get_workspace_membership(current_user.id, ws_id)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: agent belongs to another tenant",
+        )
+    return record
 
 
 @router.post("", response_model=AgentResponse, status_code=status.HTTP_201_CREATED)
 @router.post("/", response_model=AgentResponse, status_code=status.HTTP_201_CREATED)
-async def create_agent(agent_in: AgentCreate, token: str = Depends(require_jwt_auth)):
-    """Create a new agent definition (JWT protected)."""
+async def create_agent(
+    agent_in: AgentCreate,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Create a new agent definition (JWT + workspace RBAC protected)."""
+    if agent_in.workspace_id:
+        membership = auth_store.get_workspace_membership(current_user.id, agent_in.workspace_id)
+        if not membership or not verify_rbac_role(str(membership.get("role", "VIEWER")), "MEMBER"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: insufficient workspace permissions to create agent",
+            )
     agent_id = f"agent_{len(_mock_agents) + 1}"
     record = agent_in.model_dump()
     record["id"] = agent_id
+    record["owner_id"] = current_user.id
     _mock_agents[agent_id] = record
     return record
 

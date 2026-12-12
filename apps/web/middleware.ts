@@ -25,6 +25,7 @@ export function middleware(request: NextRequest) {
 
   if (isProtectedRoute) {
     const sessionToken =
+      request.cookies.get("access_token")?.value ||
       request.cookies.get("session_token")?.value ||
       request.headers.get("authorization")?.replace("Bearer ", "");
 
